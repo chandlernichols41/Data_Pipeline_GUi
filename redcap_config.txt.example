@@ -1,0 +1,7 @@
+# REDCap API configuration
+# Copy this file to redcap_config.txt and fill in your credentials.
+# NEVER commit redcap_config.txt to version control.
+
+redcap_api_url=https://redcap.yourinstitution.edu/api/
+test_token=YOUR_TEST_PROJECT_API_TOKEN_HERE
+production_token=YOUR_PRODUCTION_PROJECT_API_TOKEN_HERE

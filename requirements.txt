@@ -1,0 +1,4 @@
+openpyxl>=3.1
+requests>=2.31
+# tkinter is included with Python on Windows — no pip install needed
+# Optional: pip install tkinterdnd2   (enables drag-and-drop file support)

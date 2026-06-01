@@ -1,0 +1,40 @@
+# Credentials — NEVER commit these
+redcap_config.txt
+client_secret_*.json
+*.token
+token.json
+
+# Participant data — raw and processed
+**/raw_data/
+**/results/
+**/output/
+redcap_comparison_report.txt
+automation results batch/
+
+# Spreadsheet data files (may contain participant data)
+*.xlsx
+*.csv
+
+# Office temp files
+~$*
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+venv/
+env/
+.env/
+.venv/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
