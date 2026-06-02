@@ -1,6 +1,6 @@
-# ABC Study — Pipeline Runner GUI
+# Data Pipeline GUI
 
-A unified tkinter desktop application for running three behavioural data processing pipelines used in the **Aging Brain Cohort (ABC) Study**. Each pipeline reads raw task output files, scores them, and optionally uploads results directly to a REDCap database.
+A unified tkinter desktop application for running multiple behavioural data processing pipelines with optional REDCap database upload. Designed for longitudinal research studies where the same data workflow runs repeatedly across participants and time points.
 
 ## Features
 
@@ -47,7 +47,7 @@ production_token=YOUR_PRODUCTION_PROJECT_TOKEN
 
 ### 3. Place companion pipeline scripts
 
-The GUI dynamically loads the following pipeline scripts at runtime. They must exist at these paths relative to `abc_pipeline_gui.py`:
+The GUI dynamically loads the following pipeline scripts at runtime. They must exist at these paths relative to `pipeline_gui.py`:
 
 | Pipeline | Expected path |
 |---|---|
@@ -58,7 +58,7 @@ The GUI dynamically loads the following pipeline scripts at runtime. They must e
 ### 4. Run
 
 ```bash
-python abc_pipeline_gui.py
+python pipeline_gui.py
 ```
 
 ## How it works
@@ -66,7 +66,3 @@ python abc_pipeline_gui.py
 The GUI uses `importlib.util` to load each pipeline script as a module at runtime, injects the correct REDCap token and input/output paths, then calls the pipeline's `main()` or `run_pipeline()` entry point in a daemon thread. `sys.stdout` and `sys.stderr` are temporarily redirected to a `_Tee` object that forwards output to the GUI log widget via `tk.after()` for thread-safe UI updates.
 
 The REDCap token is never stored in the source — it is read from `redcap_config.txt` at startup and passed to each pipeline module via `mod.REDCAP_API_TOKEN`. If REDCap upload is disabled, the module's `import_to_redcap` function is replaced with a no-op lambda so pipelines run identically with or without upload.
-
-## Project context
-
-This tool was built to standardise data processing across three behavioural tasks administered to older adults in a longitudinal cognitive aging study. The GUI reduced per-pipeline overhead and eliminated the risk of accidentally uploading scored results to the wrong REDCap environment.

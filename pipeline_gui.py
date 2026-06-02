@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-ABC Pipeline GUI
-================
-Unified launcher for three ABC study data pipelines:
+Pipeline GUI
+============
+Unified launcher for three behavioural data pipelines:
   1. Hamberger Naming Task (HNT)
   2. Self-Paced Reading (SPR)
   3. PsyToolKit Executive Function tasks
@@ -32,14 +32,14 @@ except ImportError:
     _DND = False
 
 # ── Pipeline script paths ─────────────────────────────────────────────────────
-_ABC = str(Path(__file__).resolve().parent)
+_BASE = str(Path(__file__).resolve().parent)
 
 _SCRIPTS = {
-    "hamb": os.path.join(_ABC, "ABCHamberger", "Hamberger_code",
+    "hamb": os.path.join(_BASE, "ABCHamberger", "Hamberger_code",
                          "Hamberger_raw_to_results_wAPI.py"),
-    "spr":  os.path.join(_ABC, "ABCself_paced_reading", "SPR_code",
+    "spr":  os.path.join(_BASE, "ABCself_paced_reading", "SPR_code",
                          "spr_pipeline_wAPI.py"),
-    "psy":  os.path.join(_ABC, "ABC_Psytoolkit_March", "Psytoolkit_code",
+    "psy":  os.path.join(_BASE, "ABC_Psytoolkit_March", "Psytoolkit_code",
                          "updated_psytoolkitparser_chandler.py"),
 }
 
@@ -68,14 +68,14 @@ REDCAP_API_URL = _rc["redcap_api_url"]
 
 REDCAP_ENVS = {
     "test": {
-        "label":   "TESTAPI_ABC Study — Behavioral Data_COPY",
+        "label":   "Test REDCap Project",
         "token":   _rc["test_token"],
         "bar_bg":  "#2e7d32",   # dark green  → safe / practice
         "bar_fg":  "#ffffff",
         "tag":     "TEST",
     },
     "production": {
-        "label":   "ABC Study — Behavioral Data",
+        "label":   "Production REDCap Project",
         "token":   _rc["production_token"],
         "bar_bg":  "#b85c00",   # amber/orange → caution
         "bar_fg":  "#ffffff",
@@ -426,7 +426,7 @@ class _PipelineTab(tk.Frame):
 class HambergerTab(_PipelineTab):
 
     TITLE = "Hamberger Naming Task (HNT)"
-    DESC  = ("Drop (or browse to) the folder that contains the ABCnnnn/ subfolders "
+    DESC  = ("Drop (or browse to) the folder that contains the participant subfolders "
              "of raw HNT .txt files — typically Hamberger_raw_data.  "
              "Scored result files and a combined Excel summary are written into "
              "the same folder.  Norms and demographics are loaded automatically "
@@ -435,7 +435,7 @@ class HambergerTab(_PipelineTab):
     def _build_inputs(self, body):
         self._folder = _DropEntry(
             body,
-            label="Raw Data Folder  (contains ABCnnnn/ subfolders with _HNT_ .txt files)",
+            label="Raw Data Folder  (contains participant subfolders with _HNT_ .txt files)",
         )
         self._folder.pack(fill="x", pady=4)
 
@@ -534,7 +534,7 @@ class PsyTab(_PipelineTab):
             label="Output Folder  (results.csv and per-participant .txt files)",
         )
         self._out_folder.var.set(
-            os.path.join(_ABC, "ABC_Psytoolkit_March", "output")
+            os.path.join(_BASE, "ABC_Psytoolkit_March", "output")
         )
         self._out_folder.pack(fill="x", pady=4)
 
@@ -945,7 +945,7 @@ def main():
     else:
         root = tk.Tk()
 
-    root.title("ABC Pipeline Runner")
+    root.title("Pipeline Runner")
     root.geometry("760x760")
     root.minsize(680, 600)
     root.configure(bg=BG)
@@ -957,7 +957,7 @@ def main():
     hdr = tk.Frame(root, bg=ACCENT)
     hdr.pack(fill="x")
     tk.Label(
-        hdr, text="ABC Study — Pipeline Runner",
+        hdr, text="Pipeline Runner",
         font=("Segoe UI", 14, "bold"), bg=ACCENT, fg="white",
     ).pack(side="left", padx=18, pady=10)
 
