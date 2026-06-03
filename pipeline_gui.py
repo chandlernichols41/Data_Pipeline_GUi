@@ -935,6 +935,259 @@ class CompareTab(tk.Frame):
             messagebox.showerror("Export error", str(e))
 
 
+# ── Help tab ──────────────────────────────────────────────────────────────────
+
+class HelpTab(tk.Frame):
+
+    def __init__(self, parent, **kw):
+        super().__init__(parent, bg=BG, **kw)
+        self._build()
+
+    def _build(self):
+        tk.Label(self, text="Help & Documentation",
+                 font=("Segoe UI", 13, "bold"), bg=BG, fg="#1a1a1a",
+                 ).pack(anchor="w", padx=16, pady=(14, 0))
+        tk.Label(self,
+                 text="Everything you need to set up and run the pipelines.",
+                 font=("Segoe UI", 9), bg=BG, fg="#666",
+                 ).pack(anchor="w", padx=16, pady=(2, 8))
+
+        ttk.Separator(self, orient="horizontal").pack(fill="x", padx=16, pady=4)
+
+        txt = scrolledtext.ScrolledText(
+            self, font=("Segoe UI", 10), bg="#ffffff", fg="#1a1a1a",
+            relief="flat", wrap="word", padx=18, pady=12,
+        )
+        txt.pack(fill="both", expand=True, padx=16, pady=(4, 14))
+
+        txt.tag_config("h1",     font=("Segoe UI", 13, "bold"), foreground=ACCENT,
+                       spacing1=16, spacing3=4)
+        txt.tag_config("h2",     font=("Segoe UI", 11, "bold"), foreground="#1a1a1a",
+                       spacing1=10, spacing3=2)
+        txt.tag_config("body",   font=("Segoe UI", 10),         foreground="#333333",
+                       spacing1=2,  spacing3=2)
+        txt.tag_config("bullet", font=("Segoe UI", 10),         foreground="#333333",
+                       lmargin1=20, lmargin2=36, spacing1=2)
+        txt.tag_config("code",   font=("Consolas", 9),          foreground="#0a3060",
+                       background="#e8f0ff")
+        txt.tag_config("warn",   font=("Segoe UI", 10, "bold"), foreground="#b85c00")
+
+        def h1(t):     txt.insert("end", t + "\n",       "h1")
+        def h2(t):     txt.insert("end", t + "\n",       "h2")
+        def body(t):   txt.insert("end", t + "\n",       "body")
+        def bullet(t): txt.insert("end", "  •  " + t + "\n", "bullet")
+        def code(t):   txt.insert("end", "    " + t + "\n",  "code")
+        def warn(t):   txt.insert("end", t + "\n",       "warn")
+        def blank():   txt.insert("end", "\n")
+
+        # ── Overview ─────────────────────────────────────────────────────────
+        h1("Overview")
+        body(
+            "Pipeline Runner is a desktop GUI for running three behavioural data processing "
+            "pipelines. Each pipeline reads raw task output files, scores them, and optionally "
+            "uploads results directly to a REDCap database. All three pipelines are loaded "
+            "from companion scripts at runtime — the GUI handles file selection, environment "
+            "switching, and REDCap integration so the scripts themselves don't need to be "
+            "touched for normal use."
+        )
+        blank()
+
+        # ── First-time setup ─────────────────────────────────────────────────
+        h1("First-Time Setup")
+
+        h2("1. Install Python dependencies")
+        body("Open a terminal and run:")
+        code("pip install openpyxl requests")
+        body("Optional — enables drag-and-drop file support (see Drag-and-Drop section below):")
+        code("pip install tkinterdnd2")
+        blank()
+
+        h2("2. Create redcap_config.txt")
+        body(
+            "The app loads your REDCap API tokens from a local config file — they are never "
+            "stored in the source code. Copy redcap_config.txt.example (in the same folder as "
+            "pipeline_gui.py) to redcap_config.txt, then fill in your credentials:"
+        )
+        code("redcap_api_url=https://redcap.yourinstitution.edu/api/")
+        code("test_token=YOUR_TEST_PROJECT_TOKEN")
+        code("production_token=YOUR_PRODUCTION_PROJECT_TOKEN")
+        warn("⚠  Never share or commit redcap_config.txt — it contains your API tokens.")
+        blank()
+
+        h2("3. Run the app")
+        body("From a terminal in the same folder as pipeline_gui.py:")
+        code("python pipeline_gui.py")
+        body("Or from anywhere using the full path:")
+        code('python "C:\\path\\to\\ABC\\pipeline_gui.py"')
+        blank()
+
+        # ── REDCap bar ───────────────────────────────────────────────────────
+        h1("REDCap Environment Bar")
+        body(
+            "The coloured bar directly below the header controls which REDCap project "
+            "receives uploaded data. Always confirm the correct environment is selected "
+            "before running a pipeline with upload enabled."
+        )
+        bullet(
+            "GREEN  [TEST] — the test/copy project.  Safe for checking pipeline output "
+            "without affecting real data.  This is the default on every launch."
+        )
+        bullet(
+            "AMBER  [LIVE] — the production project.  All uploads are permanent.  "
+            "A confirmation dialog appears before any data is sent."
+        )
+        warn("⚠  Always start in TEST and only switch to LIVE when you are confident the output is correct.")
+        blank()
+
+        # ── Pipeline tabs ────────────────────────────────────────────────────
+        h1("Pipeline Tabs")
+        blank()
+
+        h2("Hamberger Naming Task (HNT)")
+        body(
+            "Scores raw naming task .txt files collected per participant and produces a "
+            "combined Excel summary across all participants."
+        )
+        bullet(
+            "Raw Data Folder — select the folder that contains individual participant "
+            "subfolders (e.g. ABC0001/, ABC0002/, …), each holding their _HNT_ .txt file."
+        )
+        bullet(
+            "Norms and demographics are found automatically from their standard locations "
+            "relative to that folder — no extra selection needed."
+        )
+        bullet(
+            "Output (individual scored files + combined Excel workbook) is written "
+            "into the same folder you selected."
+        )
+        blank()
+
+        h2("Self-Paced Reading (SPR)")
+        body(
+            "Cleans raw reading-time .txt files and computes per-participant results "
+            "and a merged summary across participants."
+        )
+        bullet(
+            "Raw Data Folder — the folder containing the participant .txt files "
+            "(not subfolders — the files themselves sit directly in this folder)."
+        )
+        bullet(
+            "Header lines to skip — choose 4 for original data, 8 for Year 5 data. "
+            "The format of the raw files changed between collection waves; picking the "
+            "wrong value will produce empty or garbled output."
+        )
+        bullet(
+            "Cleaned files are saved to a cleaned/ subfolder; results go to a results/ "
+            "subfolder — both are created automatically inside the folder you selected."
+        )
+        blank()
+
+        h2("PsyToolKit Executive Function")
+        body(
+            "Parses four executive function tasks — Stroop, Flanker, Go/No-Go, and "
+            "Pattern Comparison — from PsyToolKit output files."
+        )
+        bullet(
+            "Master CSV — the master_*.csv file that lists participant IDs alongside "
+            "the filenames of their individual task data files."
+        )
+        bullet(
+            "Experiment Data Folder — the folder containing all individual task .txt files "
+            "referenced in the master CSV."
+        )
+        bullet(
+            "Output Folder — where results.csv and per-participant summary files are written. "
+            "Defaults to the standard output location; change it if you want results elsewhere."
+        )
+        blank()
+
+        # ── Upload toggle ────────────────────────────────────────────────────
+        h1("REDCap Upload Toggle")
+        body(
+            "Each pipeline tab has a checkbox labelled 'Upload results to REDCap'. "
+            "When checked, scored output is sent to whichever environment is active in the "
+            "bar at the top. When unchecked the pipeline runs identically but no data is sent — "
+            "useful for inspecting output files before committing to a live upload."
+        )
+        blank()
+
+        # ── Compare tab ──────────────────────────────────────────────────────
+        h1("REDCap Compare Tab")
+        body(
+            "Fetches every record from both REDCap environments and diffs them field by field. "
+            "Use this to verify that a pipeline upload landed correctly, or to find discrepancies "
+            "between test and production data."
+        )
+        bullet("Join field — the REDCap field name used to match records across projects (default: subject_id).")
+        bullet("Skip fields where both are empty — hides fields that are blank in both projects.")
+        bullet("Show mismatches only — hides identical rows so the table focuses on differences.")
+        bullet("Filter participant — type a participant ID to restrict the table to that person.")
+        bullet("Export — saves the full diff (not just the filtered view) to Excel or CSV.")
+        body("Row colours:  RED = mismatch   |   YELLOW = only in production   |   BLUE = only in test   |   WHITE = match.")
+        blank()
+
+        # ── Drag and drop ────────────────────────────────────────────────────
+        h1("Drag-and-Drop")
+        body(
+            "If tkinterdnd2 is installed, you can drag a file or folder from Windows Explorer "
+            "and drop it directly onto any path entry field instead of using Browse. "
+            "If the package is not installed, a small reminder appears in the top-right corner "
+            "of the header bar."
+        )
+        blank()
+
+        # ── Output log ───────────────────────────────────────────────────────
+        h1("Output Log")
+        body(
+            "Each pipeline tab has a dark log panel that streams all output printed by the "
+            "pipeline as it runs. The pipeline executes in a background thread so the window "
+            "stays responsive. Colour coding:"
+        )
+        bullet("Teal — section headers and pipeline start messages")
+        bullet("Green — success confirmations")
+        bullet("Red — errors and full tracebacks")
+        bullet("Orange — warnings (e.g. LIVE environment reminder)")
+        body("The log is cleared each time you press Run Pipeline.")
+        blank()
+
+        # ── Troubleshooting ──────────────────────────────────────────────────
+        h1("Troubleshooting")
+
+        h2("'Config file not found' error on launch")
+        body(
+            "redcap_config.txt is missing from the same folder as pipeline_gui.py. "
+            "Copy redcap_config.txt.example to redcap_config.txt and fill in your REDCap tokens."
+        )
+        blank()
+
+        h2("Pipeline errors immediately after clicking Run")
+        body(
+            "The GUI loads pipeline scripts at runtime using their expected file paths. "
+            "Confirm that the pipeline subfolders (ABCHamberger/, ABCself_paced_reading/, "
+            "ABC_Psytoolkit_March/) exist next to pipeline_gui.py and contain the expected "
+            "script files. Check the log panel — the full traceback is shown there."
+        )
+        blank()
+
+        h2("REDCap upload fails or returns an error")
+        body(
+            "Verify that the token in redcap_config.txt corresponds to the project you are "
+            "targeting — test and production tokens are not interchangeable. "
+            "Also confirm your institution's REDCap API URL is correct and that your token "
+            "has API Import/Export rights enabled in REDCap."
+        )
+        blank()
+
+        h2("Wrong header lines in SPR — output is empty or garbled")
+        body(
+            "Switch the 'Header lines to skip' selector to the other option (4 or 8) "
+            "and run again. The raw file format changed between collection waves; "
+            "choosing the wrong value causes the parser to misread every row."
+        )
+
+        txt.config(state="disabled")
+
+
 # ── Application window ────────────────────────────────────────────────────────
 
 def main():
@@ -986,6 +1239,7 @@ def main():
     nb.add(HambergerTab(nb), text="  Hamberger  ")
     nb.add(SPRTab(nb),       text="  SPR  ")
     nb.add(PsyTab(nb),       text="  PsyToolKit  ")
+    nb.add(HelpTab(nb),      text="  Help  ")
 
     root.mainloop()
 
