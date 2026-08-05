@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPR Scorer — browser version</title>
+<style>
+  :root {
+    --accent: #1f6aa5;
+    --bg: #f2f2f2;
+    --panel: #ffffff;
+    --border: #d9d9d9;
+    --text: #1a1a1a;
+    --muted: #666666;
+    --entry: #ddeeff;
+    --success: #27ae60;
+    --err: #c0392b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  header {
+    background: var(--accent);
+    color: white;
+    padding: 14px 20px;
+  }
+  header h1 { margin: 0; font-size: 18px; }
+  header p { margin: 4px 0 0; font-size: 12px; color: #cfe3f7; }
+  main {
+    max-width: 760px;
+    margin: 20px auto;
+    padding: 0 16px 40px;
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 18px 20px;
+    margin-bottom: 16px;
+  }
+  .note {
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .note.local {
+    background: #eaf5ee;
+    border: 1px solid #bfe3cc;
+    border-radius: 6px;
+    padding: 10px 14px;
+    color: #1e5631;
+  }
+  h2 { font-size: 14px; margin: 0 0 8px; }
+  #dropzone {
+    border: 2px dashed var(--border);
+    border-radius: 6px;
+    padding: 28px 16px;
+    text-align: center;
+    color: var(--muted);
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  #dropzone.drag { border-color: var(--accent); background: var(--entry); }
+  #fileInput { display: none; }
+  #fileList {
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--muted);
+    max-height: 100px;
+    overflow-y: auto;
+  }
+  fieldset {
+    border: none;
+    padding: 0;
+    margin: 14px 0 0;
+  }
+  legend { font-size: 13px; font-weight: bold; margin-bottom: 4px; }
+  label.radio { font-size: 13px; margin-right: 18px; cursor: pointer; }
+  button {
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: bold;
+    border: none;
+    border-radius: 4px;
+    padding: 9px 16px;
+    cursor: pointer;
+  }
+  button.primary { background: var(--accent); color: white; }
+  button.primary:disabled { background: #9fb9cc; cursor: not-allowed; }
+  button.secondary { background: #cccccc; color: #222; }
+  button.secondary:disabled { background: #e0e0e0; color: #999; cursor: not-allowed; }
+  #runBtn { margin-top: 16px; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    margin-top: 12px;
+  }
+  th, td {
+    border: 1px solid var(--border);
+    padding: 4px 6px;
+    text-align: right;
+    white-space: nowrap;
+  }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  thead { background: #eef3f8; }
+  #tableWrap { overflow-x: auto; }
+  #log { font-size: 12px; color: var(--muted); margin-top: 10px; min-height: 18px; }
+  #log.err { color: var(--err); }
+  #log.ok { color: var(--success); }
+  .actions { display: flex; gap: 10px; align-items: center; margin-top: 14px; }
+  a.repo-link { color: var(--accent); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Self-Paced Reading (SPR) Scorer — browser version</h1>
+  <p>Local-processing companion to the desktop Pipeline Runner</p>
+</header>
+
+<main>
+  <div class="panel">
+    <p class="note local">
+      Everything on this page runs in your browser. Files you select are
+      never uploaded anywhere, and there is no REDCap upload here — this
+      page only computes SPR metrics and lets you download the results.
+      For REDCap upload and the other pipelines (Hamberger, PsyToolKit),
+      use the desktop app in this
+      <a class="repo-link" href="https://github.com/chandlernichols41/Data_Pipeline_GUi" target="_blank" rel="noopener">repo</a>.
+    </p>
+  </div>
+
+  <div class="panel">
+    <h2>Raw Data Files</h2>
+    <p class="note">Select or drag in the raw SPR <code>.txt</code> files (the files themselves, not a folder — this page can't read folders directly).</p>
+
+    <div id="dropzone">
+      Drop raw .txt files here, or click to browse
+      <input id="fileInput" type="file" accept=".txt" multiple>
+    </div>
+    <div id="fileList"></div>
+
+    <fieldset>
+      <legend>Header lines to skip</legend>
+      <label class="radio"><input type="radio" name="headerLines" value="4" checked> 4 — original data</label>
+      <label class="radio"><input type="radio" name="headerLines" value="8"> 8 — Year 5 data</label>
+      <p class="note" style="margin-top:6px;">
+        The raw file format changed between collection waves: 4 for original/baseline data,
+        8 for Year 5 (longitudinal) data. Wrong choice gives empty or garbled output — safe to
+        just switch and re-run.
+      </p>
+    </fieldset>
+
+    <div class="actions">
+      <button id="runBtn" class="primary" disabled>▶ Score Files</button>
+      <button id="downloadBtn" class="secondary" disabled>⬇ Download Results (CSV)</button>
+    </div>
+    <div id="log"></div>
+  </div>
+
+  <div class="panel" id="resultsPanel" style="display:none;">
+    <h2>Results</h2>
+    <div id="tableWrap"></div>
+  </div>
+</main>
+
+<script src="js/spr-core.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
