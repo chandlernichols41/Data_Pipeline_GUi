@@ -29,7 +29,12 @@ pip install tkinterdnd2
 
 ### 2. Configure REDCap credentials
 
-Copy the example config and fill in your institution's REDCap API tokens:
+Easiest way: launch the app and click **⚙ REDCap Settings** in the header (it
+also opens automatically on first run if no credentials are configured yet).
+Fill in the API URL and both tokens and click Save — this writes
+`redcap_config.txt` for you and takes effect immediately, no restart needed.
+
+You can also create the file by hand instead:
 
 ```bash
 cp redcap_config.txt.example redcap_config.txt
@@ -43,7 +48,9 @@ test_token=YOUR_TEST_PROJECT_TOKEN
 production_token=YOUR_PRODUCTION_PROJECT_TOKEN
 ```
 
-**Never commit `redcap_config.txt`** — it is listed in `.gitignore`.
+**Never commit `redcap_config.txt`** — it is listed in `.gitignore`. The app
+runs fine with no credentials configured; REDCap upload is simply unavailable
+until you set them (the REDCap Target bar's Local Only mode reflects this).
 
 ### 3. Place companion pipeline scripts
 

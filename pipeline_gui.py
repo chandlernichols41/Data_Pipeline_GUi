@@ -7,13 +7,15 @@ Unified launcher for three behavioural data pipelines:
   2. Self-Paced Reading (SPR)
   3. PsyToolKit Executive Function tasks
 
-Each pipeline has a REDCap API upload toggle and a global switcher for
-Test vs. Production REDCap.
+Each pipeline has a REDCap API upload toggle, and a global REDCap Target bar
+switches between Test, Production, and Local Only (no REDCap upload anywhere).
+The PsyToolKit tab also includes a Master CSV builder step.
 
 Requires: tkinter (built-in), openpyxl, requests
 Optional: pip install tkinterdnd2   (enables drag-and-drop)
 """
 
+import contextlib
 import importlib.util
 import io
 import os
@@ -21,6 +23,7 @@ import sys
 import threading
 import traceback
 import tkinter as tk
+from datetime import date
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
@@ -41,28 +44,50 @@ _SCRIPTS = {
                          "spr_pipeline_wAPI.py"),
     "psy":  os.path.join(_BASE, "ABC_Psytoolkit_March", "Psytoolkit_code",
                          "updated_psytoolkitparser_chandler.py"),
+    "psy_master": os.path.join(_BASE, "ABC_Psytoolkit_March", "Psytoolkit_code",
+                         "master_csvlist_compiler.py"),
 }
 
 # ── REDCap credentials (loaded from redcap_config.txt) ───────────────────────
 _RC_CONFIG_PATH = Path(__file__).resolve().parent / "redcap_config.txt"
+_RC_KEYS = ("redcap_api_url", "test_token", "production_token")
 
-if not _RC_CONFIG_PATH.exists():
-    sys.exit(
-        f"ERROR: Config file not found at {_RC_CONFIG_PATH}\n"
-        "Copy redcap_config.txt.example to redcap_config.txt and fill in your tokens.\n"
-        "NEVER commit redcap_config.txt to version control."
+
+def _load_rc_config() -> dict:
+    """
+    Load REDCap credentials from redcap_config.txt.  Missing file or missing
+    keys no longer crash the app — they default to "" and the REDCap Settings
+    dialog (opened automatically on first run) lets the user fill them in.
+    """
+    cfg = {k: "" for k in _RC_KEYS}
+    if _RC_CONFIG_PATH.exists():
+        for line in _RC_CONFIG_PATH.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                k = k.strip()
+                if k in cfg:
+                    cfg[k] = v.strip()
+    return cfg
+
+
+def _save_rc_config(url: str, test_token: str, production_token: str) -> None:
+    """Write redcap_config.txt and update the running app's REDCap state in place."""
+    global REDCAP_API_URL
+    _RC_CONFIG_PATH.write_text(
+        "# REDCap API configuration — local only, never commit this file\n"
+        f"redcap_api_url={url}\n"
+        f"test_token={test_token}\n"
+        f"production_token={production_token}\n",
+        encoding="utf-8",
     )
+    REDCAP_API_URL = url
+    REDCAP_ENVS["test"]["token"] = test_token
+    REDCAP_ENVS["production"]["token"] = production_token
 
-_rc = {}
-for _line in _RC_CONFIG_PATH.read_text().splitlines():
-    _line = _line.strip()
-    if "=" in _line and not _line.startswith("#"):
-        _k, _v = _line.split("=", 1)
-        _rc[_k.strip()] = _v.strip()
 
-for _key in ("redcap_api_url", "test_token", "production_token"):
-    if _key not in _rc:
-        sys.exit(f"ERROR: '{_key}' missing from {_RC_CONFIG_PATH}")
+_rc = _load_rc_config()
+_RC_CONFIGURED = all(_rc[k] for k in _RC_KEYS)
 
 REDCAP_API_URL = _rc["redcap_api_url"]
 
@@ -82,6 +107,20 @@ REDCAP_ENVS = {
         "tag":     "LIVE",
     },
 }
+
+# A third, non-REDCap option shown in the same bar: no upload happens at all,
+# regardless of any tab's "Upload results to REDCap" checkbox.
+LOCAL_ONLY_KEY = "local"
+LOCAL_ONLY_CFG = {
+    "label":   "Local Only",
+    "bar_bg":  "#555555",   # neutral grey → REDCap fully inert
+    "bar_fg":  "#ffffff",
+    "tag":     "LOCAL",
+}
+
+# Combined view used only for rendering the bar; REDCAP_ENVS alone still
+# governs which entries have a real API token.
+_ENV_DISPLAY = {**REDCAP_ENVS, LOCAL_ONLY_KEY: LOCAL_ONLY_CFG}
 
 # Module-level StringVar set in main(); tabs read it to get the active token.
 _redcap_env: tk.StringVar | None = None
@@ -139,8 +178,9 @@ class _Tee(io.TextIOBase):
 class _RedcapBar(tk.Frame):
     """
     A full-width banner below the header that lets the user switch between
-    the test and production REDCap projects.  Background colour changes to
-    clearly signal which environment is active.
+    the test project, the production project, or a Local Only mode that
+    disables REDCap upload everywhere in the app.  Background colour changes
+    to clearly signal which target is active.
     """
 
     def __init__(self, parent, env_var: tk.StringVar, **kw):
@@ -159,7 +199,7 @@ class _RedcapBar(tk.Frame):
         self._left.pack(side="left")
 
         # Radio buttons
-        for key, cfg in REDCAP_ENVS.items():
+        for key, cfg in _ENV_DISPLAY.items():
             rb = tk.Radiobutton(
                 self,
                 text=f"  [{cfg['tag']}]  {cfg['label']}",
@@ -175,10 +215,10 @@ class _RedcapBar(tk.Frame):
             # store refs so we can recolour them on refresh
             setattr(self, f"_rb_{key}", rb)
 
-        # Right-side warning label (only visible in production)
+        # Right-side note label (context-sensitive per target)
         self._warn = tk.Label(
             self,
-            text="⚠  LIVE DATABASE — changes are permanent",
+            text="",
             font=("Segoe UI", 9, "bold"),
             padx=14,
         )
@@ -186,18 +226,20 @@ class _RedcapBar(tk.Frame):
 
     def _refresh(self):
         env = self._var.get()
-        cfg = REDCAP_ENVS[env]
+        cfg = _ENV_DISPLAY[env]
         bg  = cfg["bar_bg"]
         fg  = cfg["bar_fg"]
 
+        note = {
+            "production": "⚠  LIVE DATABASE — changes are permanent",
+            LOCAL_ONLY_KEY: "REDCap upload is disabled on every tab in this mode",
+        }.get(env, "")
+
         self.configure(bg=bg)
         self._left.configure(bg=bg, fg=fg)
-        self._warn.configure(
-            bg=bg, fg=fg,
-            text="⚠  LIVE DATABASE — changes are permanent" if env == "production" else "",
-        )
+        self._warn.configure(bg=bg, fg=fg, text=note)
 
-        for key in REDCAP_ENVS:
+        for key in _ENV_DISPLAY:
             rb = getattr(self, f"_rb_{key}", None)
             if rb:
                 rb.configure(
@@ -205,6 +247,77 @@ class _RedcapBar(tk.Frame):
                     activebackground=bg, activeforeground=fg,
                     selectcolor=bg,
                 )
+
+
+# ── REDCap Settings dialog ──────────────────────────────────────────────────
+
+class RedcapSettingsDialog(tk.Toplevel):
+    """
+    Lets the user view/edit REDCap credentials from inside the app instead of
+    hand-editing redcap_config.txt.  Saving writes that file and updates the
+    running app's REDCap state immediately (no restart needed).
+    """
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("REDCap Settings")
+        self.configure(bg="#ffffff")
+        self.resizable(False, False)
+        self.transient(parent)
+
+        pad = dict(padx=18, pady=(4, 0))
+
+        tk.Label(self, text="REDCap Settings", font=("Segoe UI", 12, "bold"),
+                 bg="#ffffff", fg="#1a1a1a").pack(anchor="w", padx=18, pady=(16, 2))
+        tk.Label(
+            self,
+            text="Saved locally to redcap_config.txt, next to pipeline_gui.py. "
+                 "Never share or commit that file.",
+            font=("Segoe UI", 9), bg="#ffffff", fg="#666",
+            wraplength=360, justify="left",
+        ).pack(anchor="w", padx=18, pady=(0, 10))
+
+        self._url_var  = tk.StringVar(value=REDCAP_API_URL)
+        self._test_var = tk.StringVar(value=REDCAP_ENVS["test"]["token"])
+        self._prod_var = tk.StringVar(value=REDCAP_ENVS["production"]["token"])
+
+        self._field(pad, "REDCap API URL", self._url_var)
+        self._field(pad, "Test Project Token", self._test_var, mask=True)
+        self._field(pad, "Production Project Token", self._prod_var, mask=True)
+
+        btn_row = tk.Frame(self, bg="#ffffff")
+        btn_row.pack(fill="x", padx=18, pady=16)
+        tk.Button(
+            btn_row, text="Save", font=("Segoe UI", 10, "bold"),
+            bg=ACCENT, fg="white", relief="flat", padx=14, pady=6,
+            cursor="hand2", command=self._on_save,
+        ).pack(side="right")
+        tk.Button(
+            btn_row, text="Cancel", font=FONT, relief="flat", bg="#cccccc",
+            cursor="hand2", padx=14, pady=6, command=self.destroy,
+        ).pack(side="right", padx=(0, 8))
+
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.grab_set()
+
+    def _field(self, pad, label, var, mask=False):
+        tk.Label(self, text=label, font=BOLD, bg="#ffffff", fg="#333").pack(anchor="w", **pad)
+        tk.Entry(
+            self, textvariable=var, font=MONO, bg=ENTRY, relief="flat",
+            width=44, show="*" if mask else "",
+        ).pack(anchor="w", padx=18, pady=(2, 0), ipady=4)
+
+    def _on_save(self):
+        url  = self._url_var.get().strip()
+        test = self._test_var.get().strip()
+        prod = self._prod_var.get().strip()
+        if not url or not test or not prod:
+            messagebox.showwarning(
+                "Incomplete", "All three fields are required to use REDCap upload.")
+            return
+        _save_rc_config(url, test, prod)
+        messagebox.showinfo("Saved", "REDCap settings saved.")
+        self.destroy()
 
 
 # ── Reusable drop-zone widget ─────────────────────────────────────────────────
@@ -254,12 +367,59 @@ class _DropEntry(tk.Frame):
         return self.var.get().strip()
 
 
+# ── Inline contextual help ("?" buttons) ───────────────────────────────────────
+
+def _show_help(widget: tk.Widget, title: str, text: str):
+    """Pop up a small window with contextual help, anchored near the cursor."""
+    win = tk.Toplevel(widget)
+    win.title(title)
+    win.configure(bg="#ffffff")
+    win.resizable(False, False)
+    win.transient(widget.winfo_toplevel())
+
+    tk.Label(
+        win, text=title, font=("Segoe UI", 11, "bold"), bg="#ffffff",
+        fg="#1a1a1a", anchor="w", justify="left",
+    ).pack(anchor="w", padx=16, pady=(14, 4))
+
+    tk.Label(
+        win, text=text, font=("Segoe UI", 10), bg="#ffffff", fg="#333",
+        wraplength=380, justify="left", anchor="w",
+    ).pack(anchor="w", padx=16, pady=(0, 14))
+
+    tk.Button(
+        win, text="Close", font=FONT, relief="flat", bg="#cccccc",
+        cursor="hand2", command=win.destroy,
+    ).pack(pady=(0, 14))
+
+    win.update_idletasks()
+    x = widget.winfo_pointerx() + 12
+    y = widget.winfo_pointery() + 12
+    win.geometry(f"+{x}+{y}")
+    win.lift()
+    win.focus_set()
+    win.bind("<Escape>", lambda e: win.destroy())
+
+
+class _HelpButton(tk.Label):
+    """Small circular '?' badge — click to pop up contextual help text."""
+
+    def __init__(self, parent, title: str, text: str, bg=BG, **kw):
+        super().__init__(
+            parent, text="?", font=("Segoe UI", 8, "bold"),
+            bg="#cfe3f7", fg=ACCENT, relief="flat", cursor="hand2",
+            width=2, **kw
+        )
+        self.bind("<Button-1>", lambda e: _show_help(self, title, text))
+
+
 # ── Base tab ──────────────────────────────────────────────────────────────────
 
 class _PipelineTab(tk.Frame):
 
     TITLE = "Pipeline"
     DESC  = ""
+    HELP  = ""   # longer contextual help shown by the "?" button next to the title
 
     def __init__(self, parent, **kw):
         super().__init__(parent, bg=BG, **kw)
@@ -283,8 +443,13 @@ class _PipelineTab(tk.Frame):
     def _build(self):
         pad = dict(padx=16, pady=4)
 
-        tk.Label(self, text=self.TITLE, font=("Segoe UI", 13, "bold"),
-                 bg=BG, fg="#1a1a1a").pack(anchor="w", padx=16, pady=(14, 0))
+        title_row = tk.Frame(self, bg=BG)
+        title_row.pack(anchor="w", fill="x", padx=16, pady=(14, 0))
+        tk.Label(title_row, text=self.TITLE, font=("Segoe UI", 13, "bold"),
+                 bg=BG, fg="#1a1a1a").pack(side="left")
+        if self.HELP:
+            _HelpButton(title_row, self.TITLE, self.HELP).pack(
+                side="left", padx=(8, 0))
 
         if self.DESC:
             tk.Label(self, text=self.DESC, font=("Segoe UI", 9), bg=BG,
@@ -300,14 +465,24 @@ class _PipelineTab(tk.Frame):
         # REDCap upload toggle
         rc = tk.Frame(self, bg=BG)
         rc.pack(anchor="w", **pad)
-        tk.Checkbutton(
+        self._redcap_chk = tk.Checkbutton(
             rc, text=" Upload results to REDCap",
             variable=self._use_redcap,
             font=FONT, bg=BG, activebackground=BG, fg="#333",
             selectcolor="#ddeeff",
-        ).pack(side="left")
-        tk.Label(rc, text="(uses the REDCap target selected above)",
-                 font=("Segoe UI", 9), bg=BG, fg="#999").pack(side="left", padx=6)
+        )
+        self._redcap_chk.pack(side="left")
+        self._redcap_note = tk.Label(
+            rc, text="(uses the REDCap target selected above)",
+            font=("Segoe UI", 9), bg=BG, fg="#999")
+        self._redcap_note.pack(side="left", padx=6)
+
+        # Local files (individual results + combined summary) are always
+        # written by the pipelines themselves — REDCap upload is the only
+        # optional step, governed by this checkbox plus the global target bar.
+        if _redcap_env is not None:
+            _redcap_env.trace_add("write", lambda *_: self._sync_redcap_availability())
+        self._sync_redcap_availability()
 
         # Run button
         self._run_btn = tk.Button(
@@ -333,14 +508,27 @@ class _PipelineTab(tk.Frame):
         self._log.tag_config("hdr",  foreground="#4ec9b0")
         self._log.tag_config("warn", foreground="#f0a500")
 
+    def _sync_redcap_availability(self):
+        """Grey out the REDCap checkbox and force it off while the global
+        target bar is set to Local Only."""
+        env = _redcap_env.get() if _redcap_env else "test"
+        if env == LOCAL_ONLY_KEY:
+            self._use_redcap.set(False)
+            self._redcap_chk.config(state="disabled")
+            self._redcap_note.config(
+                text="(disabled — REDCap Target above is set to Local Only)")
+        else:
+            self._redcap_chk.config(state="normal")
+            self._redcap_note.config(text="(uses the REDCap target selected above)")
+
     def _on_run(self):
         if self._running:
             return
         if not self._validate():
             return
 
-        use_redcap = self._use_redcap.get()
         env        = _redcap_env.get() if _redcap_env else "test"
+        use_redcap = self._use_redcap.get() and env != LOCAL_ONLY_KEY
 
         # Extra confirmation before writing to the live database
         if use_redcap and env == "production":
@@ -364,6 +552,8 @@ class _PipelineTab(tk.Frame):
             tag     = "warn" if env == "production" else "ok"
             self._log_append(tag,
                 f"REDCap target : [{env_cfg['tag']}] {env_cfg['label']}\n\n")
+        elif env == LOCAL_ONLY_KEY:
+            self._log_append("hdr", "REDCap upload : disabled (Local Only mode)\n\n")
         else:
             self._log_append("hdr", "REDCap upload : disabled\n\n")
 
@@ -374,7 +564,9 @@ class _PipelineTab(tk.Frame):
         sys.stdout = _Tee(lambda s: self._log_append("", s))
         sys.stderr = _Tee(lambda s: self._log_append("err", s))
         try:
-            self._run_pipeline(self._use_redcap.get())
+            env = _redcap_env.get() if _redcap_env else "test"
+            use_redcap = self._use_redcap.get() and env != LOCAL_ONLY_KEY
+            self._run_pipeline(use_redcap)
             self._log_append("ok", "\n✔  Pipeline completed successfully.\n")
         except Exception:
             self._log_append("err", f"\n✘  Error:\n{traceback.format_exc()}\n")
@@ -431,6 +623,19 @@ class HambergerTab(_PipelineTab):
              "Scored result files and a combined Excel summary are written into "
              "the same folder.  Norms and demographics are loaded automatically "
              "from their standard locations.")
+    HELP  = (
+        "Select the folder that holds one subfolder per participant "
+        "(ABC0001/, ABC0002/, …), each containing that participant's "
+        "_HNT_ .txt file(s) — usually Hamberger_raw_data.\n\n"
+        "Age/education norms and the demographics lookup CSV are found "
+        "automatically relative to that folder, so there is nothing else "
+        "to select.\n\n"
+        "The pipeline computes 14 metrics per participant (accuracy, RT, "
+        "TOT, summary/standard scores) and z-scores them against age- and "
+        "education-stratified norms for participants 55 and older. "
+        "Individual scored files plus one combined Excel workbook are "
+        "written back into the same folder you selected."
+    )
 
     def _build_inputs(self, body):
         self._folder = _DropEntry(
@@ -466,6 +671,19 @@ class SPRTab(_PipelineTab):
              "Cleaned files are saved to a cleaned/ subfolder; result files and a "
              "merged Excel summary go to a results/ subfolder — both created "
              "automatically inside the folder you select.")
+    HELP  = (
+        "Select the folder that holds the raw SPR .txt files directly "
+        "(not participant subfolders — the files themselves sit in this "
+        "folder).\n\n"
+        "'Header lines to skip' — see the ? next to that option; picking "
+        "the wrong value produces empty or garbled output.\n\n"
+        "The pipeline computes 14 metrics per participant: overall/SR/OR "
+        "accuracy and reading times at each of five sentence regions "
+        "(Subject, RC, Main Clause, Modifier, Question). Cleaned files go "
+        "to a cleaned/ subfolder and results plus a merged Excel summary "
+        "go to a results/ subfolder, both created automatically inside "
+        "the folder you selected."
+    )
 
     def _build_inputs(self, body):
         self._folder = _DropEntry(
@@ -478,6 +696,20 @@ class SPRTab(_PipelineTab):
         hl_frame.pack(anchor="w", pady=(6, 2))
         tk.Label(hl_frame, text="Header lines to skip:", font=FONT, bg=BG,
                  fg="#333").pack(side="left")
+        _HelpButton(
+            hl_frame,
+            "Header lines to skip",
+            "The raw SPR .txt file format changed between collection waves, "
+            "so the parser needs to know how many header lines to skip "
+            "before the actual trial data starts.\n\n"
+            "• 4 — original (Year 1 / baseline) data collection format.\n"
+            "• 8 — Year 5 (longitudinal, _5) data collection format — an "
+            "extra 4 lines of header were added starting with that wave.\n\n"
+            "If you pick the wrong value, every row is misread and the "
+            "output will come out empty or garbled. If that happens, "
+            "switch to the other option and run again — it's safe to "
+            "re-run.",
+        ).pack(side="left", padx=(6, 12))
         self._header = tk.IntVar(value=4)
         for val, lbl in [(4, "4 — original data"), (8, "8 — Year 5 data")]:
             tk.Radiobutton(
@@ -513,8 +745,90 @@ class PsyTab(_PipelineTab):
              "The master CSV lists participant IDs and their task filenames.  "
              "Individual task data files (Stroop, Flanker, Go/No-Go, Pattern "
              "Comparison) must be in the experiment_data folder.")
+    HELP  = (
+        "Parses four executive function tasks — Stroop, Flanker, Go/No-Go, "
+        "and Pattern Comparison.\n\n"
+        "• Master CSV — the master_*.csv file listing each participant ID "
+        "alongside the filenames of their individual task data files. This "
+        "is what tells the pipeline which raw files belong to which "
+        "participant. Don't have one yet? Use the 'Build Master CSV' "
+        "section above to generate it.\n"
+        "• Experiment Data Folder — where all of those individual task "
+        ".txt files actually live.\n"
+        "• Output Folder — where results.csv and per-participant summary "
+        "files are written. It defaults to the standard output location "
+        "(ABC_Psytoolkit_March/output); only change it if you specifically "
+        "want results saved elsewhere."
+    )
+
+    MASTER_HELP = (
+        "Builds the master_*.csv file that Step 2 below needs — one row per "
+        "participant listing which raw task file (Stroop/Flanker/Go-No-Go/"
+        "Pattern Comparison) belongs to them.\n\n"
+        "It works by reading PsyToolKit's survey/session log files (which "
+        "record the participant ID and a start time for each task) and "
+        "matching each task to the corresponding raw data file — first by "
+        "exact session ID when available, otherwise by closest timestamp "
+        "(within a 3-hour window).\n\n"
+        "Only needed once per new batch of PsyToolKit data — if a master "
+        "CSV already exists for this data, you can skip straight to Step 2."
+    )
 
     def _build_inputs(self, body):
+        # ── Step 1: Build Master CSV ────────────────────────────────────────
+        step1 = tk.LabelFrame(
+            body, text="  Step 1 — Build Master CSV  (optional, only if you don't have one yet)  ",
+            font=BOLD, bg=BG, fg="#333", labelanchor="nw", relief="groove", bd=1,
+        )
+        step1.pack(fill="x", pady=(0, 14))
+
+        step1_hdr = tk.Frame(step1, bg=BG)
+        step1_hdr.pack(fill="x", padx=10, pady=(6, 2))
+        tk.Label(
+            step1_hdr,
+            text="Matches each participant's PsyToolKit session to their raw task "
+                 "files and writes the master CSV used by Step 2 below.",
+            font=("Segoe UI", 9), bg=BG, fg="#666", wraplength=560, justify="left",
+        ).pack(side="left")
+        _HelpButton(step1_hdr, "Build Master CSV", self.MASTER_HELP).pack(
+            side="left", padx=(8, 0), anchor="n")
+
+        self._survey_folder = _DropEntry(
+            step1,
+            label="Survey Data Folder  (PsyToolKit session/survey log files)",
+        )
+        self._survey_folder.pack(fill="x", padx=10, pady=4)
+
+        self._master_out = _DropEntry(
+            step1,
+            label="Output Master CSV  (leave blank to auto-name it inside the Experiment Data Folder below)",
+            pick_file=True,
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+        )
+        self._master_out.pack(fill="x", padx=10, pady=4)
+
+        tk.Label(
+            step1,
+            text="Uses the Experiment Data Folder selected in Step 2 below as the "
+                 "source of raw task files.",
+            font=("Segoe UI", 9, "italic"), bg=BG, fg="#888",
+        ).pack(anchor="w", padx=10, pady=(0, 4))
+
+        build_row = tk.Frame(step1, bg=BG)
+        build_row.pack(anchor="w", padx=10, pady=(2, 10))
+        tk.Button(
+            build_row, text="⚙   Build Master CSV",
+            font=FONT, relief="flat", bg="#6a1fb8", fg="white",
+            cursor="hand2", padx=10, pady=5,
+            command=self._build_master_csv,
+        ).pack(side="left")
+
+        ttk.Separator(body, orient="horizontal").pack(fill="x", pady=(0, 12))
+
+        # ── Step 2: Run Parser ───────────────────────────────────────────────
+        tk.Label(body, text="Step 2 — Run Parser", font=BOLD, bg=BG, fg="#333"
+                 ).pack(anchor="w", pady=(0, 4))
+
         self._csv = _DropEntry(
             body,
             label="Master CSV File  (master_*.csv)",
@@ -537,6 +851,57 @@ class PsyTab(_PipelineTab):
             os.path.join(_BASE, "ABC_Psytoolkit_March", "output")
         )
         self._out_folder.pack(fill="x", pady=4)
+
+    def _build_master_csv(self):
+        survey_dir = self._survey_folder.get()
+        raw_dir    = self._data_folder.get()
+        out_path   = self._master_out.get()
+
+        if not survey_dir:
+            messagebox.showwarning("No survey folder",
+                                   "Please select the survey data folder.")
+            return
+        if not os.path.isdir(survey_dir):
+            messagebox.showerror("Not found", f"Survey folder not found:\n{survey_dir}")
+            return
+        if not raw_dir:
+            messagebox.showwarning(
+                "No experiment data folder",
+                "Please select the Experiment Data Folder in Step 2 below first "
+                "— the master CSV builder reads raw task files from there.",
+            )
+            return
+        if not os.path.isdir(raw_dir):
+            messagebox.showerror("Not found", f"Experiment data folder not found:\n{raw_dir}")
+            return
+
+        if not out_path:
+            out_path = os.path.join(raw_dir, f"master_{date.today():%Y-%m-%d}.csv")
+            self._master_out.var.set(out_path)
+
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                mod = _load_module("psy_master")
+                mod.SURVEY_DIR = survey_dir
+                mod.RAW_DIR    = raw_dir
+                mod.OUT_MASTER = out_path
+                result = mod.main()
+        except Exception:
+            messagebox.showerror(
+                "Build failed",
+                f"{buf.getvalue()}\n{traceback.format_exc()}",
+            )
+            return
+
+        written_path, n = result if result else (out_path, None)
+        self._csv.var.set(written_path)
+        count_msg = f"{n} participant(s) written.\n\n" if n is not None else ""
+        messagebox.showinfo(
+            "Master CSV built",
+            f"{count_msg}Saved to:\n{written_path}\n\n"
+            "The Master CSV File field in Step 2 has been filled in for you.",
+        )
 
     def _validate(self) -> bool:
         csv_p  = self._csv.get()
@@ -679,8 +1044,23 @@ class CompareTab(tk.Frame):
     def _build(self):
         pad = dict(padx=16, pady=4)
 
-        tk.Label(self, text="REDCap Compare", font=("Segoe UI", 13, "bold"),
-                 bg=BG, fg="#1a1a1a").pack(anchor="w", padx=16, pady=(14, 0))
+        title_row = tk.Frame(self, bg=BG)
+        title_row.pack(anchor="w", fill="x", padx=16, pady=(14, 0))
+        tk.Label(title_row, text="REDCap Compare", font=("Segoe UI", 13, "bold"),
+                 bg=BG, fg="#1a1a1a").pack(side="left")
+        _HelpButton(
+            title_row, "REDCap Compare",
+            "Fetches every record from both the test and production REDCap "
+            "projects and diffs them field by field. Production is treated "
+            "as ground truth; Test shows what your pipelines have uploaded "
+            "there so far. Use it after a pipeline run to confirm the "
+            "upload landed correctly, or to hunt down scoring/mapping bugs "
+            "that only show up once data is in REDCap.\n\n"
+            "Row colours in the table: RED = mismatch, YELLOW = record "
+            "only in production, BLUE = record only in test, WHITE = "
+            "match. Use Export to save the full (unfiltered) diff to "
+            "Excel or CSV.",
+        ).pack(side="left", padx=(8, 0))
         tk.Label(
             self,
             text=("Fetches all records from both REDCap projects and compares them "
@@ -699,7 +1079,18 @@ class CompareTab(tk.Frame):
         self._id_field = tk.StringVar(value="subject_id")
         id_entry = tk.Entry(opt, textvariable=self._id_field, font=MONO,
                             bg=ENTRY, relief="flat", width=18)
-        id_entry.pack(side="left", padx=(4, 16), ipady=3)
+        id_entry.pack(side="left", padx=(4, 4), ipady=3)
+        _HelpButton(
+            opt, "Join field",
+            "The REDCap field name used to match up a record in production "
+            "with the corresponding record in test, so their other fields "
+            "can be compared. Defaults to subject_id, which is the "
+            "participant ID field in this project.\n\n"
+            "Only change this if your REDCap project identifies "
+            "participants under a different field name — an incorrect "
+            "join field will make every participant look like they're "
+            "'only in production' or 'only in test'.",
+        ).pack(side="left", padx=(0, 16))
 
         self._skip_empty = tk.BooleanVar(value=True)
         tk.Checkbutton(opt, text="Skip fields where both values are empty",
@@ -1002,12 +1393,17 @@ class HelpTab(tk.Frame):
         code("pip install tkinterdnd2")
         blank()
 
-        h2("2. Create redcap_config.txt")
+        h2("2. Set your REDCap credentials")
         body(
             "The app loads your REDCap API tokens from a local config file — they are never "
-            "stored in the source code. Copy redcap_config.txt.example (in the same folder as "
-            "pipeline_gui.py) to redcap_config.txt, then fill in your credentials:"
+            "stored in the source code. Easiest way: click the '⚙ REDCap Settings' button in "
+            "the top-right of the header and fill in the three fields — this writes "
+            "redcap_config.txt for you and takes effect immediately, no restart needed. If the "
+            "file is missing or incomplete when the app launches, this dialog opens "
+            "automatically."
         )
+        body("You can also edit the file by hand if you prefer: copy redcap_config.txt.example "
+             "(in the same folder as pipeline_gui.py) to redcap_config.txt, then fill in:")
         code("redcap_api_url=https://redcap.yourinstitution.edu/api/")
         code("test_token=YOUR_TEST_PROJECT_TOKEN")
         code("production_token=YOUR_PRODUCTION_PROJECT_TOKEN")
@@ -1022,11 +1418,10 @@ class HelpTab(tk.Frame):
         blank()
 
         # ── REDCap bar ───────────────────────────────────────────────────────
-        h1("REDCap Environment Bar")
+        h1("REDCap Target Bar")
         body(
-            "The coloured bar directly below the header controls which REDCap project "
-            "receives uploaded data. Always confirm the correct environment is selected "
-            "before running a pipeline with upload enabled."
+            "The coloured bar directly below the header is a single, app-wide switch "
+            "controlling REDCap upload for every tab. It has three positions:"
         )
         bullet(
             "GREEN  [TEST] — the test/copy project.  Safe for checking pipeline output "
@@ -1035,6 +1430,18 @@ class HelpTab(tk.Frame):
         bullet(
             "AMBER  [LIVE] — the production project.  All uploads are permanent.  "
             "A confirmation dialog appears before any data is sent."
+        )
+        bullet(
+            "GREY  [LOCAL] — Local Only.  REDCap upload is switched off everywhere: "
+            "each tab's 'Upload results to REDCap' checkbox is greyed out and forced "
+            "unchecked, so a run can only write local result files. Use this when you "
+            "just want to process data without touching REDCap at all, or as a safe "
+            "mode for anyone unfamiliar with the tool."
+        )
+        body(
+            "Local result files (individual results plus the combined/merged summary) "
+            "are always written by every pipeline regardless of which of these three "
+            "is selected — REDCap upload is the only thing this bar controls."
         )
         warn("⚠  Always start in TEST and only switch to LIVE when you are confident the output is correct.")
         blank()
@@ -1088,6 +1495,13 @@ class HelpTab(tk.Frame):
             "Pattern Comparison — from PsyToolKit output files."
         )
         bullet(
+            "Step 1 — Build Master CSV (optional): if you don't already have a master CSV "
+            "for this batch of data, fill in the Survey Data Folder and the Experiment Data "
+            "Folder (Step 2) and click Build Master CSV. It matches each participant's "
+            "PsyToolKit session to their raw task files and writes the master CSV, then "
+            "fills the Master CSV File field below automatically."
+        )
+        bullet(
             "Master CSV — the master_*.csv file that lists participant IDs alongside "
             "the filenames of their individual task data files."
         )
@@ -1106,8 +1520,9 @@ class HelpTab(tk.Frame):
         body(
             "Each pipeline tab has a checkbox labelled 'Upload results to REDCap'. "
             "When checked, scored output is sent to whichever environment is active in the "
-            "bar at the top. When unchecked the pipeline runs identically but no data is sent — "
-            "useful for inspecting output files before committing to a live upload."
+            "bar at the top. When unchecked (or when the bar above is set to Local Only, which "
+            "greys this checkbox out) the pipeline runs identically but no data is sent — local "
+            "result files are written either way."
         )
         blank()
 
@@ -1153,10 +1568,12 @@ class HelpTab(tk.Frame):
         # ── Troubleshooting ──────────────────────────────────────────────────
         h1("Troubleshooting")
 
-        h2("'Config file not found' error on launch")
+        h2("REDCap Settings dialog keeps opening on launch")
         body(
-            "redcap_config.txt is missing from the same folder as pipeline_gui.py. "
-            "Copy redcap_config.txt.example to redcap_config.txt and fill in your REDCap tokens."
+            "This means redcap_config.txt is missing or incomplete. Fill in all three fields "
+            "(API URL, test token, production token) and click Save — it won't reopen "
+            "automatically once the file is complete. The app runs fine without it; you just "
+            "won't be able to use REDCap upload until it's configured."
         )
         blank()
 
@@ -1199,8 +1616,8 @@ def main():
         root = tk.Tk()
 
     root.title("Pipeline Runner")
-    root.geometry("760x760")
-    root.minsize(680, 600)
+    root.geometry("900x760")
+    root.minsize(820, 600)
     root.configure(bg=BG)
 
     # Shared REDCap environment variable (defaults to test/safe)
@@ -1214,6 +1631,13 @@ def main():
         font=("Segoe UI", 14, "bold"), bg=ACCENT, fg="white",
     ).pack(side="left", padx=18, pady=10)
 
+    tk.Button(
+        hdr, text="⚙  REDCap Settings", font=("Segoe UI", 9, "bold"),
+        bg=ACCENT, fg="white", relief="flat", activebackground="#185480",
+        activeforeground="white", cursor="hand2", padx=10, pady=4,
+        command=lambda: RedcapSettingsDialog(root),
+    ).pack(side="right", padx=14)
+
     if not _DND:
         tk.Label(
             hdr, text="pip install tkinterdnd2  to enable drag-and-drop",
@@ -1222,6 +1646,11 @@ def main():
 
     # ── REDCap environment switcher ───────────────────────────────────────────
     _RedcapBar(root, _redcap_env).pack(fill="x")
+
+    # First-run guidance: if REDCap isn't configured yet, open the settings
+    # dialog automatically instead of making the user go hunting for it.
+    if not _RC_CONFIGURED:
+        root.after(300, lambda: RedcapSettingsDialog(root))
 
     # ── Notebook ──────────────────────────────────────────────────────────────
     style = ttk.Style()
